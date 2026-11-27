@@ -103,7 +103,7 @@ namespace Cafog.Core
         public double initiationDistanceM = 1.5;
         public double stationarySpeedMps = 0.12;
         public double extendPastHazardM = 1.5;
-        public double firstStepOffsetM = 0.35;
+        public double firstStepOffsetM = 0.50;
         public int maxFootsteps = 8;
         public double replanDeviationM = 0.35;
         public double replanHoldS = 0.5;

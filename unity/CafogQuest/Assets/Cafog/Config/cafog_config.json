@@ -70,7 +70,7 @@
     "initiationDistanceM": 1.5,
     "stationarySpeedMps": 0.12,
     "extendPastHazardM": 1.5,
-    "firstStepOffsetM": 0.35,
+    "firstStepOffsetM": 0.5,
     "maxFootsteps": 8,
     "replanDeviationM": 0.35,
     "replanHoldS": 0.5,

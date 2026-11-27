@@ -60,14 +60,28 @@ def plan_footsteps(
     profile: PatientProfile,
     cfg: CueConfig,
     first_side: int = -1,
+    *,
+    start_s: float | None = None,
+    start_index: int = 0,
+    max_count: int | None = None,
 ) -> list[Footstep]:
-    """Alternating footsteps along the path with turn-widened step width (paper Eq. 26)."""
+    """Immediate adaptive footsteps along the predicted route (port of AdaptiveFootstepPlanner).
+
+    Samples the path at the patient's step length, orients each foot to the local tangent
+    (so they rotate through a turn), clamps the left/right offset inside observed passage
+    width, and stops before unknown or insufficiently clear floor.
+    """
     stride = profile.cue_step_length_m
+    if stride <= 0 or path.arc_m.size < 2:
+        return []
     end_s = min(end_s, path.length_m)
-    arcs = np.arange(cfg.first_step_offset_m, end_s + 1e-9, stride)[: cfg.max_footsteps]
+    s = cfg.first_step_offset_m if start_s is None else float(start_s)
+    remaining = cfg.max_footsteps if max_count is None else max_count
     steps: list[Footstep] = []
     side = first_side
-    for i, s in enumerate(arcs):
+    for i in range(remaining):
+        if s > end_s + 1e-9:
+            break
         k = int(np.clip(np.searchsorted(path.arc_m, s), 0, len(path.arc_m) - 1))
         if not path.known_free[k] or path.clearance_m[k] < cfg.footstep_min_clearance_m:
             break
@@ -75,14 +89,30 @@ def plan_footsteps(
         ahead = path.tangent_at(s + stride)
         dpsi = np.arctan2(tangent[0] * ahead[1] - tangent[1] * ahead[0], float(tangent @ ahead))
         half_width = float(step_half_width(dpsi, profile))
+        room = (
+            min(float(path.clearance_m[k]), 0.5 * float(path.width_m[k]))
+            - cfg.footstep_min_clearance_m
+        )
+        if room < 0:
+            break
+        half_width = min(half_width, room)
         pos = path.point_at(s) + side * half_width * right_of(tangent)
         steps.append(
             Footstep(
-                position=pos, yaw_rad=float(np.arctan2(tangent[1], tangent[0])), side=side, index=i
+                position=pos,
+                yaw_rad=float(np.arctan2(tangent[1], tangent[0])),
+                side=side,
+                index=start_index + i,
             )
         )
         side = -side
+        s += stride
     return steps
+
+
+def arc_of(path: PredictedPath, position: np.ndarray) -> float:
+    d = np.linalg.norm(path.points - np.asarray(position, dtype=float), axis=1)
+    return float(path.arc_m[int(np.argmin(d))])
 
 
 def footsteps_deviation(steps: list[Footstep], path: PredictedPath) -> float:
@@ -93,8 +123,53 @@ def footsteps_deviation(steps: list[Footstep], path: PredictedPath) -> float:
     return float(np.mean(d))
 
 
+def prune_passed(
+    steps: list[Footstep], user_xz: np.ndarray, pass_margin_m: float = 0.1
+) -> list[Footstep]:
+    kept: list[Footstep] = []
+    for step in steps:
+        heading = np.array([np.cos(step.yaw_rad), np.sin(step.yaw_rad)])
+        if float((step.position - user_xz) @ heading) > pass_margin_m:
+            kept.append(step)
+    return kept
+
+
+def refresh_footsteps(
+    current: list[Footstep],
+    path: PredictedPath,
+    user_xz: np.ndarray,
+    end_s: float,
+    profile: PatientProfile,
+    cfg: CueConfig,
+    force_replan: bool,
+) -> list[Footstep]:
+    """Prune passed targets, keep world-anchored ones, top up farther along the route."""
+    steps = prune_passed(list(current), user_xz)
+    if force_replan or not steps:
+        return plan_footsteps(path, end_s, profile, cfg)
+    # Soft drift: keep world-anchored targets until CueController's replan hold elapses.
+    if footsteps_deviation(steps, path) > cfg.replan_deviation_m:
+        return steps
+
+    last = steps[-1]
+    need = cfg.max_footsteps - len(steps)
+    if need <= 0:
+        return steps
+    more = plan_footsteps(
+        path,
+        end_s,
+        profile,
+        cfg,
+        first_side=-last.side,
+        start_s=arc_of(path, last.position) + profile.cue_step_length_m,
+        start_index=last.index + 1,
+        max_count=need,
+    )
+    return steps + more
+
+
 class CueController:
-    """Turns a risk profile into a stable, minimal cue (footsteps, optional metronome)."""
+    """Turns a risk profile into a stable, minimal cue (adaptive footsteps + metronome)."""
 
     def __init__(self, cfg: CueConfig, profile: PatientProfile):
         self.cfg = cfg
@@ -161,8 +236,7 @@ class CueController:
             return self._output(f"{hazard.kind.value} risk {hazard.risk:.2f}")
 
         self._hazard = hazard or self._hazard
-        self._prune(user_xz)
-        self._maybe_replan(path, t)
+        self._maybe_replan_or_extend(path, user_xz, t)
 
         if level <= cfg.off_risk and t - self._activated_at >= cfg.min_active_s:
             if self.phase != CuePhase.RELEASING:
@@ -180,28 +254,30 @@ class CueController:
         self.phase = CuePhase.ACTIVE
         self._activated_at = t
         self._hazard = hazard
+        self._deviating_since = None
         self.footsteps = self._plan(path)
 
     def _plan(self, path: PredictedPath) -> list[Footstep]:
-        end = (self._hazard.distance_m if self._hazard else 0.0) + self.cfg.extend_past_hazard_m
-        return plan_footsteps(path, end, self.profile, self.cfg)
+        return plan_footsteps(path, self._hazard_end(), self.profile, self.cfg)
 
-    def _prune(self, user_xz: np.ndarray) -> None:
-        kept = []
-        for step in self.footsteps:
-            heading = np.array([np.cos(step.yaw_rad), np.sin(step.yaw_rad)])
-            if float((step.position - user_xz) @ heading) > 0.1:
-                kept.append(step)
-        self.footsteps = kept
+    def _hazard_end(self) -> float:
+        return (self._hazard.distance_m if self._hazard else 0.0) + self.cfg.extend_past_hazard_m
 
-    def _maybe_replan(self, path: PredictedPath, t: float) -> None:
-        if footsteps_deviation(self.footsteps, path) <= self.cfg.replan_deviation_m:
+    def _maybe_replan_or_extend(self, path: PredictedPath, user_xz: np.ndarray, t: float) -> None:
+        deviation = footsteps_deviation(self.footsteps, path)
+        force = False
+        if deviation > self.cfg.replan_deviation_m:
+            if self._deviating_since is None:
+                self._deviating_since = t
+            elif t - self._deviating_since >= self.cfg.replan_hold_s:
+                force = True
+        else:
             self._deviating_since = None
-            return
-        if self._deviating_since is None:
-            self._deviating_since = t
-        elif t - self._deviating_since >= self.cfg.replan_hold_s:
-            self.footsteps = self._plan(path)
+
+        self.footsteps = refresh_footsteps(
+            self.footsteps, path, user_xz, self._hazard_end(), self.profile, self.cfg, force
+        )
+        if force:
             self._deviating_since = None
 
     def _release(self, t: float, reason: str, force: bool = False) -> CueOutput:
@@ -215,6 +291,7 @@ class CueController:
         self.footsteps = []
         self._since = None
         self._hazard = None
+        self._deviating_since = None
         return CueOutput(self.phase, reason=reason)
 
     def _output(self, reason: str) -> CueOutput:

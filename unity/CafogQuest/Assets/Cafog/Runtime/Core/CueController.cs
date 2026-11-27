@@ -46,7 +46,10 @@ namespace Cafog.Core
         public bool Active => Phase == CuePhase.Active || Phase == CuePhase.Releasing;
     }
 
-    /// <summary>Turns a risk profile into a stable, minimal cue (port of cues.py).</summary>
+    /// <summary>
+    /// Turns a risk profile into a stable, minimal cue: immediate adaptive footsteps along
+    /// the predicted route through turns and narrow passages, plus an optional metronome.
+    /// </summary>
     public sealed class CueController
     {
         readonly CueConfig _cfg;
@@ -64,41 +67,10 @@ namespace Cafog.Core
             _profile = profile;
         }
 
-        public static List<Footstep> PlanFootsteps(PredictedPath path, double endS, PatientProfile profile, CueConfig cfg, int firstSide = -1)
-        {
-            var steps = new List<Footstep>();
-            double stride = profile.cueStepLengthM;
-            endS = Math.Min(endS, path.LengthM);
-            int side = firstSide;
-            for (int i = 0; i < cfg.maxFootsteps; i++)
-            {
-                double s = cfg.firstStepOffsetM + i * stride;
-                if (s > endS + 1e-9) break;
-                int k = Math.Min(Math.Max(PredictedPath.SearchSorted(path.ArcM, s), 0), path.Count - 1);
-                if (!path.KnownFree[k] || path.ClearanceM[k] < cfg.footstepMinClearanceM) break;
-                Float2 tangent = path.TangentAt(s);
-                Float2 ahead = path.TangentAt(s + stride);
-                double dpsi = Math.Atan2(tangent.Cross(ahead), tangent.Dot(ahead));
-                double halfWidth = GenModel.StepHalfWidth(dpsi, profile);
-                Float2 pos = path.PointAt(s) + tangent.RightOf() * (side * halfWidth);
-                steps.Add(new Footstep(pos, tangent, side, i));
-                side = -side;
-            }
-            return steps;
-        }
-
-        static double Deviation(List<Footstep> steps, PredictedPath path)
-        {
-            if (steps.Count == 0) return double.PositiveInfinity;
-            double sum = 0;
-            foreach (var step in steps)
-            {
-                double best = double.PositiveInfinity;
-                foreach (var p in path.Points) best = Math.Min(best, (step.Position - p).Length);
-                sum += best;
-            }
-            return sum / steps.Count;
-        }
+        /// <summary>Backward-compatible entry point used by the parity tool and older call sites.</summary>
+        public static List<Footstep> PlanFootsteps(
+            PredictedPath path, double endS, PatientProfile profile, CueConfig cfg, int firstSide = -1)
+            => AdaptiveFootstepPlanner.Plan(path, endS, profile, cfg, firstSide: firstSide);
 
         Hazard Detect(RiskProfile risk, PredictedPath path, double speed)
         {
@@ -124,6 +96,7 @@ namespace Cafog.Core
                 turnDeg = Math.Max(turnDeg, path.TurnDeg[i]);
                 width = Math.Min(width, path.WidthM[i]);
             }
+            // Combined risk already fired; record whichever demand dominates in the region.
             var kind = maxTurnRatio >= maxNarrowRatio ? HazardKind.Turn : HazardKind.Narrow;
             if (stationary) kind = HazardKind.Initiation;
             return new Hazard { Kind = kind, DistanceM = s, Risk = maxRisk, TurnDeg = turnDeg, WidthM = width };
@@ -154,8 +127,7 @@ namespace Cafog.Core
             }
 
             _hazard = hazard ?? _hazard;
-            Prune(user);
-            MaybeReplan(path, t);
+            MaybeReplanOrExtend(path, user, t);
 
             if (level <= _cfg.offRisk && t - _activatedAt >= _cfg.minActiveS)
             {
@@ -177,33 +149,30 @@ namespace Cafog.Core
             Phase = CuePhase.Active;
             _activatedAt = t;
             _hazard = hazard;
+            _deviatingSince = null;
             _footsteps = Plan(path);
         }
 
         List<Footstep> Plan(PredictedPath path)
-        {
-            double end = (_hazard?.DistanceM ?? 0.0) + _cfg.extendPastHazardM;
-            return PlanFootsteps(path, end, _profile, _cfg);
-        }
+            => AdaptiveFootstepPlanner.Plan(path, HazardEnd(), _profile, _cfg);
 
-        void Prune(Float2 user)
-        {
-            _footsteps.RemoveAll(step => (step.Position - user).Dot(step.Forward) <= 0.1);
-        }
+        double HazardEnd()
+            => (_hazard?.DistanceM ?? 0.0) + _cfg.extendPastHazardM;
 
-        void MaybeReplan(PredictedPath path, double t)
+        void MaybeReplanOrExtend(PredictedPath path, Float2 user, double t)
         {
-            if (Deviation(_footsteps, path) <= _cfg.replanDeviationM)
+            double deviation = AdaptiveFootstepPlanner.MeanDeviation(_footsteps, path);
+            bool force = false;
+            if (deviation > _cfg.replanDeviationM)
             {
-                _deviatingSince = null;
-                return;
+                if (!_deviatingSince.HasValue) _deviatingSince = t;
+                else if (t - _deviatingSince.Value >= _cfg.replanHoldS) force = true;
             }
-            if (!_deviatingSince.HasValue) _deviatingSince = t;
-            else if (t - _deviatingSince.Value >= _cfg.replanHoldS)
-            {
-                _footsteps = Plan(path);
-                _deviatingSince = null;
-            }
+            else _deviatingSince = null;
+
+            _footsteps = AdaptiveFootstepPlanner.Refresh(
+                _footsteps, path, user, HazardEnd(), _profile, _cfg, force);
+            if (force) _deviatingSince = null;
         }
 
         CueOutput Release(double t, string reason, bool force = false)
@@ -214,6 +183,7 @@ namespace Cafog.Core
             _footsteps = new List<Footstep>();
             _since = null;
             _hazard = null;
+            _deviatingSince = null;
             return new CueOutput { Phase = Phase, Reason = reason };
         }
 

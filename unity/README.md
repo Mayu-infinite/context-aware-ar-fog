@@ -62,9 +62,13 @@ and rebuild. At runtime a companion app can push the same JSON through
    real floor and walls. If it appears mirrored front-to-back, toggle *Flip Y* on
    `QuestDepthGridSource` (depth texture origin differs between graphics APIs).
 2. Walk towards a 90° corner at normal pace with the `pd_fog` preset: footprints should
-   appear about 2-3 m before the corner and continue around it; the metronome starts with
-   them and stops about a second after the turn is completed.
-3. Stand still facing a doorway: an initiation cue (first steps + metronome) appears when
+   appear about 2-3 m before the corner, starting ~0.5 m ahead of your feet and following
+   the turning route (not the headset's facing direction). As you walk, passed footprints
+   disappear and new ones appear farther ahead. The metronome starts with them and stops
+   about a second after the turn is completed.
+3. Walk towards a doorway under ~1 m wide: footprints stay inside the observed passage
+   width and stop before unknown / obstructed floor.
+4. Stand still facing a doorway: an initiation cue (first steps + metronome) appears when
    the door is within 1.5 m.
 
 ## Checking the C# core without Unity

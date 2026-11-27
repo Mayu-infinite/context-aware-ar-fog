@@ -52,12 +52,13 @@ namespace Cafog.Quest
             {
                 _version = engine.ResultVersion;
                 if (!double.IsNaN(result.FloorY)) _floorY = result.FloorY;
-                if (result.Cue.Footsteps.Count > 0) _shown = result.Cue.Footsteps;
-                _target = result.Cue.Active && result.Cue.Footsteps.Count > 0 ? 1f : 0f;
+                // Always replace the list so pruned / replanned targets clear immediately.
+                _shown = new List<Footstep>(result.Cue.Footsteps);
+                _target = result.Cue.Active && _shown.Count > 0 ? 1f : 0f;
             }
             float rate = _target > _visibility ? 1f / Mathf.Max(fadeInS, 1e-3f) : 1f / Mathf.Max(fadeOutS, 1e-3f);
             _visibility = Mathf.MoveTowards(_visibility, _target, rate * Time.deltaTime);
-            if (_visibility <= 0f) _shown = new List<Footstep>();
+            if (_visibility <= 0f) _shown.Clear();
             Draw();
         }
 

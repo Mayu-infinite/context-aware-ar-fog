@@ -17,7 +17,10 @@ cue:
   # How far ahead a predicted freeze triggers the cue while walking / when standing still.
   trigger_distance_m: 3.0
   initiation_distance_m: 1.5
+  # Immediate next step just ahead of the feet, then continue along the predicted route.
+  first_step_offset_m: 0.50
   max_footsteps: 8
+  footstep_min_clearance_m: 0.15
   audio_enabled: true
   visual_enabled: true
 

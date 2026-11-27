@@ -121,7 +121,7 @@ class CueConfig:
     initiation_distance_m: float = 1.5
     stationary_speed_mps: float = 0.12
     extend_past_hazard_m: float = 1.5
-    first_step_offset_m: float = 0.35
+    first_step_offset_m: float = 0.50
     max_footsteps: int = 8
     replan_deviation_m: float = 0.35
     replan_hold_s: float = 0.5

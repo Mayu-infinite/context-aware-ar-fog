@@ -20,9 +20,10 @@ Predicted route + GEN model     Go/No-go speed from dV along the route (Bhattach
 (risk of slowing / freezing)    2026, Eqs. 9-10, 28-32); risk = 1 - v_PD / v_HC
         │
         ▼
-Cue controller                  hysteresis, initiation mode when standing still,
-                                footsteps world-anchored on the floor (LIP width, Eq. 26),
-                                metronome at the LIP step rhythm (Eq. 25)
+Cue controller                  hysteresis, initiation mode when standing still;
+                                adaptive footsteps along the predicted route
+                                (prune passed targets, top up ahead, replan on drift;
+                                LIP width Eq. 26), metronome at the LIP step rhythm (Eq. 25)
 ```
 
 ## Where the code lives
@@ -30,7 +31,7 @@ Cue controller                  hysteresis, initiation mode when standing still,
 | Layer | Python reference | Quest 3 (Unity) |
 | --- | --- | --- |
 | Depth → grid counts | `spatial/geometry.py`, `spatial/occupancy.py` | `Shaders/DepthToGrid.compute` |
-| Grid, critic, route, GEN, cues | `spatial/value.py`, `path.py`, `gen.py`, `cues.py`, `engine.py` | `Runtime/Core/*.cs` (pure C#) |
+| Grid, critic, route, GEN, cues | `spatial/value.py`, `path.py`, `gen.py`, `cues.py`, `engine.py` | `Runtime/Core/*.cs` (pure C#; `AdaptiveFootstepPlanner` + `CueController`) |
 | Rendering | `spatial/viz.py` (researcher video) | `FootstepCueRenderer`, `MetronomeCue`, `ValueHeatmapView` |
 | Personalisation | `configs/spatial_engine.yaml` | `CafogEngineBehaviour.configJson` |
 
